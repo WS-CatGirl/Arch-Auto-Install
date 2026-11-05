@@ -19,6 +19,7 @@ AIT_STAGE_FUNCS=(
     stage_07_mount
     stage_08_pacstrap
     stage_09_chroot
+    stage_10_cleanup
 )
 
 _ait_source_stage_modules() {
@@ -41,7 +42,9 @@ main_install() {
         "$fn"
     done
 
-    # Stages 10-16 are not written yet (the stage 2 config half, see
-    # Plan-Main.md stages 10-16).  Stop loudly instead of pretending to succeed.
-    die "Stages 10-16 are not implemented yet. Aborting after stage 09."
+    # Stage 10 is the last stage of the live-ISO half: it removes the chroot
+    # entry payload, unmounts the target and asks for a reboot.  Stages 11-16
+    # run from the *installed* system on the first tty1 login (see
+    # lib/config/main.sh), never from here, so reaching this point is success.
+    log_ok 'Stage 1 is finished. Stage 2 continues after the reboot.'
 }
