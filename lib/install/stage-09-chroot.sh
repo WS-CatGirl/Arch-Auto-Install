@@ -22,10 +22,21 @@
 #           module never writes to stdout (appendix J-3)
 #      3-3. stdin is inherited on purpose: the chroot asks for the host name
 #           once, and it must reach the terminal the user is looking at
-#   4. write the stage 2 placeholder lib/config/main.sh, because the hook in
-#      /root/.bash_profile (written by stage 8) runs it on every tty1 login
-#      4-1. an existing file is left alone unless it carries the placeholder
-#           marker - never overwrite a real stage 2 dispatcher
+#   4. copy the real stage 2 payload to /var/lib/arch-auto-install/lib, because
+#      the hook in /root/.bash_profile (written by stage 8) runs
+#      /var/lib/arch-auto-install/lib/config/main.sh on every tty1 login:
+#        lib/config/main.sh             the stage 2 dispatcher
+#        lib/config/stage-11-*.sh       the stage 2 modules
+#        lib/config/stage-12-*.sh
+#        lib/common.sh                  logging, die, read_answer
+#      4-1. the copy happens with cp -a and is idempotent, exactly like the
+#           chroot payload above
+#      4-2. every module is syntax checked with bash -n before the stage is
+#           declared successful, so a typo is caught here instead of on the
+#           first reboot into the installed system
+#      4-3. /var/lib/arch-auto-install is a different tree from
+#           /root/arch-auto-install: stage 8 already put a snapshot there, and
+#           this stage refreshes its lib/ subtree
 #
 # Coding contract (Plan-Main.md appendix J): values come back through global
 # variables (_CH9H_*), no function writes diagnostics to stdout, every case has
@@ -46,11 +57,11 @@ AIT_STAGE9_ENTRY='/root/arch-auto-install/chroot/chroot-install.sh'
 
 # Stage 8 copied the whole repository to /var/lib/arch-auto-install; the stage 2
 # hook in /root/.bash_profile points at the dispatcher below it.
-AIT_STAGE9_CONFIG_DIR="${AIT_MNT_ROOT}/var/lib/arch-auto-install/lib/config"
+AIT_STAGE9_STAGE2_DEST="${AIT_MNT_ROOT}/var/lib/arch-auto-install"
+AIT_STAGE9_CONFIG_DIR="${AIT_STAGE9_STAGE2_DEST}/lib/config"
 AIT_STAGE9_CONFIG_MAIN="${AIT_STAGE9_CONFIG_DIR}/main.sh"
-AIT_STAGE9_STUB_MARKER='# arch-auto-install stage 2 dispatcher (placeholder)'
 
-# Files that must exist in the payload before the chroot is entered.
+# Files that must exist in the chroot payload before the chroot is entered.
 AIT_STAGE9_PAYLOAD=(
     chroot/chroot-install.sh
     lib/chroot/chroot-09a-base.sh
@@ -59,12 +70,21 @@ AIT_STAGE9_PAYLOAD=(
     lib/common.sh
 )
 
+# Files that must exist in the stage 2 payload before the stage is complete.
+# These are paths relative to ${AIT_STAGE9_STAGE2_DEST}.
+AIT_STAGE9_STAGE2_PAYLOAD=(
+    lib/common.sh
+    lib/config/main.sh
+    lib/config/stage-11-hardware.sh
+    lib/config/stage-12-network.sh
+)
+
 # ---------------------------------------------------------------------------
 # result variables - see appendix J-1, never return values through stdout
 # ---------------------------------------------------------------------------
 _CH9H_STATUS=0   # exit status of the arch-chroot run
 _CH9H_LOG=''     # transcript file of that run, kept only on failure
-_CH9H_STUB=''    # written / kept, set by _ch9h_write_config_stub
+_CH9H_STAGE2=''  # verified, set by _ch9h_verify_stage2_payload
 
 # ---------------------------------------------------------------------------
 # preconditions
@@ -118,6 +138,9 @@ _ch9h_copy_payload() {
     if [[ ! -f "${src}/lib/common.sh" ]]; then
         die "${src}/lib/common.sh does not exist; the repository looks incomplete."
     fi
+    if [[ ! -d "${src}/lib/config" ]]; then
+        die "${src}/lib/config does not exist; stage 11 and 12 live in it."
+    fi
 
     mkdir -p "${AIT_STAGE9_DEST}/chroot" "${AIT_STAGE9_DEST}/lib/chroot" \
         || die "Cannot create the payload directories below ${AIT_STAGE9_DEST}."
@@ -142,70 +165,62 @@ _ch9h_copy_payload() {
 }
 
 # ---------------------------------------------------------------------------
-# stage 2 hand-over placeholder
+# stage 2 payload
 # ---------------------------------------------------------------------------
-# _ch9h_write_config_stub - plan item 4
-# Without this file the hook in /root/.bash_profile can only print
-# "lib/config/main.sh is missing".  The placeholder says the truth instead and
-# deliberately never touches state/stage2.done, so every login keeps landing
-# here until the real stage 2 dispatcher replaces it.
-_ch9h_write_config_stub() {
-    local dir="$AIT_STAGE9_CONFIG_DIR"
-    local file="$AIT_STAGE9_CONFIG_MAIN"
-    local tmp=''
+# _ch9h_copy_stage2_payload - plan item 4
+# Refresh the stage 2 tree that stage 8 already created with a snapshot of the
+# repository.  Only lib/ is touched: state/ and log/ belong to the running
+# system and must survive a re-run of stage 9.
+_ch9h_copy_stage2_payload() {
+    local src="${AIT_ROOT:-}"
 
-    if [[ -f $file ]] && ! grep -qF -- "$AIT_STAGE9_STUB_MARKER" "$file"; then
-        _CH9H_STUB='kept'
-        log_warn "${file} already exists and is not the stage 9 placeholder; leaving it untouched."
-        return 0
-    fi
+    _ch9h_require_var 'AIT_ROOT' "$src"
 
-    mkdir -p "$dir" || die "Cannot create ${dir}."
-    tmp="$(mktemp "${TMPDIR:-/tmp}/ait-config-main.XXXXXX")" \
-        || die 'Cannot create a temporary file for lib/config/main.sh.'
+    mkdir -p "${AIT_STAGE9_CONFIG_DIR}" "${AIT_STAGE9_STAGE2_DEST}/lib" \
+        || die "Cannot create the stage 2 payload directories below ${AIT_STAGE9_STAGE2_DEST}."
 
-    cat >"$tmp" <<'EOF' || die "Cannot write ${tmp}."
-#!/usr/bin/env bash
-# arch-auto-install stage 2 dispatcher (placeholder)
-#
-# /root/.bash_profile runs this file on every tty1 login until
-# /var/lib/arch-auto-install/state/stage2.done exists (see stage 8).  Stage 2
-# (Plan-Main.md sections 10-16) is not written yet, so this placeholder only
-# says so and returns; it deliberately never touches state/stage2.done.
-#
-# TODO(stage 2): source the config modules below, call them in order, and create
-# state/stage2.done only after the last step succeeded.
+    cp -a "${src}/lib/common.sh" "${AIT_STAGE9_STAGE2_DEST}/lib/common.sh" \
+        || die "Cannot copy ${src}/lib/common.sh to ${AIT_STAGE9_STAGE2_DEST}/lib."
+    cp -a "${src}/lib/config/." "${AIT_STAGE9_CONFIG_DIR}/" \
+        || die "Cannot copy ${src}/lib/config to ${AIT_STAGE9_CONFIG_DIR}."
 
-set -o errexit -o nounset -o pipefail
-
-# Filled in when the stage 2 modules land, e.g. stage_10_cleanup and so on.
-AIT_CONFIG_FUNCS=()
-
-_main_config() {
-    local fn=''
-
-    if (( ${#AIT_CONFIG_FUNCS[@]} == 0 )); then
-        printf '[WARN  ] Stage 2 is not implemented yet; nothing to do.\n' >&2
-        return 0
-    fi
-    for fn in "${AIT_CONFIG_FUNCS[@]}"; do
-        if declare -F "$fn" >/dev/null 2>&1; then
-            "$fn"
-        fi
-    done
+    log_ok "Stage 2 payload copied to ${AIT_STAGE9_STAGE2_DEST}/lib."
 }
 
-_main_config "$@"
-EOF
+# _ch9h_verify_stage2_payload - plan item 4-2
+# Every file must exist and pass bash -n.  A syntax error here would otherwise
+# only show up as a wall of shell errors on the first tty1 login after reboot.
+_ch9h_verify_stage2_payload() {
+    local f=''
+    local missing=()
+    local broken=()
 
-    install -m 755 "$tmp" "$file" || die "Cannot install ${file}."
-    rm -f "$tmp"
+    for f in "${AIT_STAGE9_STAGE2_PAYLOAD[@]}"; do
+        if [[ ! -s "${AIT_STAGE9_STAGE2_DEST}/${f}" ]]; then
+            missing+=("$f")
+            continue
+        fi
+        if ! bash -n "${AIT_STAGE9_STAGE2_DEST}/${f}" 2>/dev/null; then
+            broken+=("$f")
+        fi
+    done
 
-    if ! grep -qF -- "$AIT_STAGE9_STUB_MARKER" "$file"; then
-        die "${file} does not carry the placeholder marker."
+    if (( ${#missing[@]} > 0 )); then
+        die "The stage 2 payload is incomplete, missing: ${missing[*]}."
     fi
-    _CH9H_STUB='written'
-    log_ok "Stage 2 placeholder written: ${file}."
+    if (( ${#broken[@]} > 0 )); then
+        die "The stage 2 payload has syntax errors: ${broken[*]}. Run bash -n on them and re-run stage 9."
+    fi
+
+    # The dispatcher must agree with what was copied: an AIT_CONFIG_FUNCS entry
+    # without a module makes stage 2 die on the first login instead of skipping.
+    if ! grep -q 'AIT_CONFIG_FUNCS=(stage_11_hardware stage_12_network)' \
+        "${AIT_STAGE9_CONFIG_MAIN}"; then
+        die "${AIT_STAGE9_CONFIG_MAIN} does not list stage_11_hardware and stage_12_network; the dispatcher and the modules disagree."
+    fi
+
+    _CH9H_STAGE2='verified'
+    log_ok "Stage 2 payload verified: ${AIT_STAGE9_STAGE2_DEST}/lib."
 }
 
 # ---------------------------------------------------------------------------
@@ -263,8 +278,10 @@ stage_09_chroot() {
 
     _ch9h_verify_target
     _ch9h_copy_payload
-    _ch9h_write_config_stub
+    _ch9h_copy_stage2_payload
+    _ch9h_verify_stage2_payload
     _ch9h_run_chroot
 
     log_ok 'Stage 9 finished: the installed system is configured.'
+    log_info 'Stage 2 is staged under /var/lib/arch-auto-install and starts on the first tty1 login after the reboot.'
 }
