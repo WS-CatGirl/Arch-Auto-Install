@@ -44,7 +44,7 @@ AIT_CH9_HOOKS_LINE='HOOKS=(base systemd autodetect microcode modconf kms keyboar
 _CH9_HOSTNAME=''       # validated hostname from _ch9_ask_hostname
 _CH9_REASON=''         # why a hostname is rejected, set by _ch9_hostname_valid
 _CH9_HOOKS_STYLE=''    # systemd | replaced, set by _ch9_mkinitcpio
-_CH9_VCONSOLE=''       # written | kept, set by _ch9_vconsole
+_CH9_VCONSOLE=''       # written | fixed | kept, set by _ch9_vconsole
 _CH9_HOSTS_ACTION=''   # replaced | appended, set by _ch9_write_hostname
 
 # ---------------------------------------------------------------------------
@@ -148,29 +148,93 @@ _ch9_locale() {
 # every mkinitcpio run warned about it.  Writing it here, before
 # _ch9_mkinitcpio runs, is what makes that warning go away: sd-vconsole embeds
 # the file's contents into the initramfs at build time.
-# An existing file written by the user is left alone, only a missing one is
-# created; KEYMAP=us is the kernel default anyway, so nothing can regress.
+# "Exists" is not the same thing as "has a value": the stock file shipped by the
+# installer holds nothing but "# KEYMAP=us" and "# FONT=", one commented-out
+# line each.  t82 only checked whether the file was there, so that stock file
+# was kept as it was and the hook still had no keymap to load (the same A-1
+# warning, every single run).
+# Three outcomes, reported through _CH9_VCONSOLE (appendix J-1):
+#   written - the file did not exist and was created here
+#   fixed   - the file existed without an active KEYMAP and got one
+#   kept    - the file already had an active KEYMAP; it is not touched at all
+# The file is never rewritten from scratch: existing lines are preserved, only
+# the commented-out defaults are uncommented and only missing keys are appended.
 _ch9_vconsole() {
     local etc="${AIT_TARGET_ROOT}/etc"
     local conf="${etc}/vconsole.conf"
 
-    if [[ -s $conf ]]; then
-        log_info "${conf} already exists; keeping it as it is."
+    # "Has a value" means an active line *with something after the '='*, not
+    # merely a line that starts with KEYMAP and not a commented one: the stock
+    # file is all comments, and a bare "KEYMAP=" leaves the hook with nothing
+    # to load either.  Anchoring on the first non-blank character means a line
+    # beginning with "#" can never match.
+    if [[ -f $conf ]] && grep -Eq '^[[:space:]]*KEYMAP[[:space:]]*=[[:space:]]*[^[:space:]]' "$conf"; then
+        log_info "${conf} already sets a keymap; keeping it as it is."
         _CH9_VCONSOLE='kept'
         return 0
     fi
 
-    mkdir -p "$etc" || die "Cannot create ${etc}."
-    cat >"$conf" <<'VCONSOLE' || die "Cannot write ${conf}."
-KEYMAP=us
-FONT=lat9w-16
-VCONSOLE
+    local existed=0
+    if [[ -f $conf ]]; then
+        existed=1
+    fi
 
-    if [[ ! -s $conf ]]; then
+    mkdir -p "$etc" || die "Cannot create ${etc}."
+
+    local tmp=''
+    tmp="$(mktemp "${conf}.tmp.XXXXXX")" || die "Cannot create a temporary file next to ${conf}."
+
+    if (( existed == 1 )); then
+        # Release the two keys this stage cares about and replace an empty
+        # value with the default; every other line is passed through untouched.
+        awk '
+            $0 ~ "^[[:space:]]*#[[:space:]]*KEYMAP[[:space:]]*=" { sub(/^[[:space:]]*#[[:space:]]*/, "", $0) }
+            $0 ~ "^[[:space:]]*#[[:space:]]*FONT[[:space:]]*="   { sub(/^[[:space:]]*#[[:space:]]*/, "", $0) }
+            $0 ~ "^[[:space:]]*KEYMAP[[:space:]]*=[[:space:]]*$" { $0 = "KEYMAP=us" }
+            $0 ~ "^[[:space:]]*FONT[[:space:]]*=[[:space:]]*$"   { $0 = "FONT=lat9w-16" }
+            { print }
+        ' "$conf" >"$tmp" || {
+            rm -f "$tmp"
+            die "Cannot rewrite ${conf}."
+        }
+    else
+        : >"$tmp" || {
+            rm -f "$tmp"
+            die "Cannot create a temporary file next to ${conf}."
+        }
+    fi
+
+    if ! grep -Eq '^[[:space:]]*KEYMAP[[:space:]]*=[[:space:]]*[^[:space:]]' "$tmp"; then
+        printf 'KEYMAP=us\n' >>"$tmp" || {
+            rm -f "$tmp"
+            die "Cannot write to ${tmp}."
+        }
+    fi
+    if ! grep -Eq '^[[:space:]]*FONT[[:space:]]*=[[:space:]]*[^[:space:]]' "$tmp"; then
+        printf 'FONT=lat9w-16\n' >>"$tmp" || {
+            rm -f "$tmp"
+            die "Cannot write to ${tmp}."
+        }
+    fi
+
+    if [[ ! -s $tmp ]]; then
+        rm -f "$tmp"
         die "${conf} is still empty after writing it."
     fi
-    _CH9_VCONSOLE='written'
-    log_ok "Console keymap and font written to ${conf} (KEYMAP=us, FONT=lat9w-16)."
+
+    install -m 644 "$tmp" "$conf" || {
+        rm -f "$tmp"
+        die "Cannot install ${tmp} to ${conf}."
+    }
+    rm -f "$tmp"
+
+    if (( existed == 1 )); then
+        _CH9_VCONSOLE='fixed'
+        log_ok "Console keymap enabled in ${conf} (the file only had commented-out defaults)."
+    else
+        _CH9_VCONSOLE='written'
+        log_ok "Console keymap and font written to ${conf} (KEYMAP=us, FONT=lat9w-16)."
+    fi
 }
 
 # ---------------------------------------------------------------------------
