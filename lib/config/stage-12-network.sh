@@ -399,11 +399,33 @@ _net_set_repo() {
                     ;;
                 disabled)
                     tmp="$(mktemp "${conf}.tmp.XXXXXX")" || die "Cannot create a temp file next to ${conf}."
+                    # Symmetric to the disable branch below: walk into the
+                    # commented-out block and uncomment every line that belongs
+                    # to it, not just the header.  Uncommenting only the header
+                    # leaves an empty section ([core-testing] with no Server and
+                    # no Include), and pacman then fails with "database file for
+                    # 'core-testing' does not exist".
                     awk -v repo="$repo" '
-                        BEGIN { done = 0 }
-                        done == 0 && $0 ~ "^[[:space:]]*#[[:space:]]*\\[" repo "\\]" {
+                        BEGIN { inside = 0 }
+                        # the commented-out header of this repo: uncomment it and
+                        # start collecting the lines that belong to the block
+                        inside == 0 && $0 ~ "^[[:space:]]*#[[:space:]]*\\[" repo "\\][[:space:]]*$" {
                             sub(/^[[:space:]]*#[[:space:]]*/, "", $0)
-                            done = 1
+                            inside = 1
+                            print
+                            next
+                        }
+                        # any other section header ends the block; leave it alone
+                        inside == 1 && $0 ~ "^[[:space:]]*#?[[:space:]]*\\[" { inside = 0 }
+                        # a blank line ends the block, otherwise the next repo
+                        # would be uncommented as well
+                        inside == 1 && $0 ~ "^[[:space:]]*$" { inside = 0 }
+                        # an already active line means this block has real
+                        # content; stop touching it
+                        inside == 1 && $0 !~ "^[[:space:]]*#" { inside = 0 }
+                        # a comment inside the block belongs to this repo
+                        inside == 1 && $0 ~ "^[[:space:]]*#" {
+                            sub(/^[[:space:]]*#[[:space:]]*/, "", $0)
                             print
                             next
                         }
