@@ -182,10 +182,14 @@ _pac8_quote_command() {
 # ---------------------------------------------------------------------------
 # _pac8_run_pacstrap - plan item 2, wrapped in script -qec (plan item 2-2)
 # script gives pacman a pseudo terminal, so the download progress bar keeps
-# working; the copy that reaches the log goes through tr to turn the \r-only
-# redraws into readable lines.  errexit is suspended around the pipeline: with
-# pipefail on, a failing pacstrap would otherwise kill the script before the
-# exit status is captured.
+# working.  The output is NOT passed through tr: a progress bar redraws its own
+# line with \r, so translating \r to \n would turn every redraw into a new line
+# and flood the console with hundreds of near-identical lines.  The log keeps
+# the raw \r bytes; read it with "less -r" (or "cat -v") to see the redraws as
+# they happened.  errexit is suspended around the pipeline: with pipefail on, a
+# failing pacstrap would otherwise kill the script before the exit status is
+# captured.  ${PIPESTATUS[0]} keeps pointing at script no matter how many
+# stages the pipe has.
 _pac8_run_pacstrap() {
     local status=0
 
@@ -201,9 +205,9 @@ _pac8_run_pacstrap() {
     # what makes the whole pipeline stderr-only (appendix J-2 / J-3: nothing but
     # the return value may reach stdout).
     if [[ -n ${AIT_LOG_FILE:-} ]]; then
-        script -qec "$_PAC8_LINE" /dev/null 2>&1 | tr '\r' '\n' | tee -a "$AIT_LOG_FILE" >&2
+        script -qec "$_PAC8_LINE" /dev/null 2>&1 | tee -a "$AIT_LOG_FILE" >&2
     else
-        script -qec "$_PAC8_LINE" /dev/null 2>&1 | tr '\r' '\n' >&2
+        script -qec "$_PAC8_LINE" /dev/null 2>&1 >&2
     fi
     status=${PIPESTATUS[0]}
     set -o errexit

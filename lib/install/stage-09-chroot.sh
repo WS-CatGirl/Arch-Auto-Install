@@ -214,8 +214,16 @@ _ch9h_verify_stage2_payload() {
 
     # The dispatcher must agree with what was copied: an AIT_CONFIG_FUNCS entry
     # without a module makes stage 2 die on the first login instead of skipping.
-    if ! grep -q 'AIT_CONFIG_FUNCS=(stage_11_hardware stage_12_network)' \
-        "${AIT_STAGE9_CONFIG_MAIN}"; then
+    #
+    # Do NOT grep for the whole literal 'AIT_CONFIG_FUNCS=(a b)': the dispatcher
+    # writes that array across several lines, so a single-line pattern matches
+    # nothing and this check would fail on every machine.  Three independent
+    # matches are layout-agnostic and stay inside the array's semantics.
+    # The per-name patterns are anchored to a line of their own so a commented
+    # out entry ('# stage_11_hardware') cannot satisfy the check.
+    if ! grep -q '^AIT_CONFIG_FUNCS=(' "${AIT_STAGE9_CONFIG_MAIN}" \
+        || ! grep -q '^[[:space:]]*stage_11_hardware[[:space:]]*$' "${AIT_STAGE9_CONFIG_MAIN}" \
+        || ! grep -q '^[[:space:]]*stage_12_network[[:space:]]*$' "${AIT_STAGE9_CONFIG_MAIN}"; then
         die "${AIT_STAGE9_CONFIG_MAIN} does not list stage_11_hardware and stage_12_network; the dispatcher and the modules disagree."
     fi
 
