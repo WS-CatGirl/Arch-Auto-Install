@@ -10,6 +10,13 @@
 #        chroot/chroot-install.sh   the entry point
 #        lib/chroot/*.sh            the 09A / 09B / 09C modules
 #        lib/common.sh              logging, die, read_answer
+#        dependence/*               templates the chroot side reads: 09B renders
+#                                   /etc/default/grub from dependence/grub, and
+#                                   chroot-09a-base.sh keeps itself in sync with
+#                                   dependence/mkinitcpio.conf
+#      2-0. dependence/ is copied as a whole directory (AIT_STAGE9_PAYLOAD_DIRS),
+#           not file by file: on a real machine this stage shipped without it and
+#           09B died inside arch-chroot with "Cannot find dependence/grub"
 #      2-1. cp -a, never rsync: rsync is not in the pacstrap package list
 #      2-2. /root/arch-auto-install is the ONE canonical path; chroot-install.sh
 #           resolves its own repository first, so both sides agree without an
@@ -68,6 +75,24 @@ AIT_STAGE9_PAYLOAD=(
     lib/chroot/chroot-09b-boot.sh
     lib/chroot/chroot-09c-users.sh
     lib/common.sh
+)
+
+# Whole directories that must be copied with the chroot payload.  dependence/
+# holds the configuration templates the chroot side reads through
+# ${AIT_REPO_ROOT}/dependence/...: grub (09B renders /etc/default/grub from it),
+# mkinitcpio.conf, pacman.conf and friends.  Copying the directory instead of
+# listing its files means a new template needs no change here - the same class
+# of bug that made stage 9B die on a real machine with "Cannot find
+# dependence/grub" cannot come back.
+AIT_STAGE9_PAYLOAD_DIRS=(
+    dependence
+)
+
+# Entries under those directories that the chroot side is known to read.  A
+# missing one must fail here, on the host, instead of inside arch-chroot where
+# the transcript is the only witness.
+AIT_STAGE9_PAYLOAD_DIR_FILES=(
+    dependence/grub
 )
 
 # Files that must exist in the stage 2 payload before the stage is complete.
@@ -141,6 +166,11 @@ _ch9h_copy_payload() {
     if [[ ! -d "${src}/lib/config" ]]; then
         die "${src}/lib/config does not exist; stage 11 and 12 live in it."
     fi
+    for f in "${AIT_STAGE9_PAYLOAD_DIRS[@]}"; do
+        if [[ ! -d "${src}/${f}" ]]; then
+            die "${src}/${f} does not exist; the chroot side reads its templates."
+        fi
+    done
 
     mkdir -p "${AIT_STAGE9_DEST}/chroot" "${AIT_STAGE9_DEST}/lib/chroot" \
         || die "Cannot create the payload directories below ${AIT_STAGE9_DEST}."
@@ -152,7 +182,31 @@ _ch9h_copy_payload() {
     cp -a "${src}/lib/common.sh" "${AIT_STAGE9_DEST}/lib/common.sh" \
         || die "Cannot copy ${src}/lib/common.sh to ${AIT_STAGE9_DEST}/lib."
 
+    # Whole directories, with the trailing "/." so a re-run merges instead of
+    # nesting dependence/dependence.
+    for f in "${AIT_STAGE9_PAYLOAD_DIRS[@]}"; do
+        mkdir -p "${AIT_STAGE9_DEST}/${f}" \
+            || die "Cannot create ${AIT_STAGE9_DEST}/${f}."
+        cp -a "${src}/${f}/." "${AIT_STAGE9_DEST}/${f}/" \
+            || die "Cannot copy ${src}/${f} to ${AIT_STAGE9_DEST}/${f}."
+    done
+
+    # Every file listed in the manifest, then every directory as a whole, then
+    # the individually named templates under those directories.  The directory
+    # check is "exists and holds at least one entry": -s is useless here, an
+    # empty directory still has a size of its own.
     for f in "${AIT_STAGE9_PAYLOAD[@]}"; do
+        if [[ ! -s "${AIT_STAGE9_DEST}/${f}" ]]; then
+            missing+=("$f")
+        fi
+    done
+    for f in "${AIT_STAGE9_PAYLOAD_DIRS[@]}"; do
+        if [[ ! -d "${AIT_STAGE9_DEST}/${f}" ]] \
+            || [[ -z "$(find "${AIT_STAGE9_DEST}/${f}" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
+            missing+=("${f}/")
+        fi
+    done
+    for f in "${AIT_STAGE9_PAYLOAD_DIR_FILES[@]}"; do
         if [[ ! -s "${AIT_STAGE9_DEST}/${f}" ]]; then
             missing+=("$f")
         fi
@@ -239,6 +293,8 @@ _ch9h_verify_stage2_payload() {
 _ch9h_run_chroot() {
     local logf=''
     local entry="${AIT_MNT_ROOT}${AIT_STAGE9_ENTRY}"
+    local chroot_log='/var/log/arch-auto-install/stage9-chroot.log'
+    local line=''
 
     if ! command -v arch-chroot >/dev/null 2>&1; then
         die 'arch-chroot is not available; install arch-install-scripts on the ISO.'
@@ -247,16 +303,29 @@ _ch9h_run_chroot() {
         die "${entry} is missing; the payload copy failed."
     fi
 
+    # AIT_LOG_FILE is a live-ISO path (/var/log/arch-auto-install/stage1-*.log).
+    # Inside the chroot that directory does not exist yet, so every _ait_emit
+    # call failed at the redirection and bash printed
+    # "...: No such file or directory" after every single log line.  Give the
+    # chroot its own file under the new system's /var/log instead of blanking
+    # the variable: the stage 9 transcript then survives the reboot, which is
+    # exactly when it is needed.  'env' keeps the change inside the child
+    # process, so the host keeps logging to its own file.
+    mkdir -p "${AIT_MNT_ROOT}/var/log/arch-auto-install" \
+        || die "Cannot create ${AIT_MNT_ROOT}/var/log/arch-auto-install."
+
     logf="$(mktemp "${TMPDIR:-/tmp}/ait-stage9-chroot.XXXXXX")" \
         || die 'Cannot create a transcript file for the chroot run.'
     _CH9H_LOG="$logf"
 
     log_info "Running ${AIT_STAGE9_ENTRY} inside ${AIT_MNT_ROOT}."
+    log_info "The chroot side logs to ${chroot_log} on the new system."
 
     # pipefail is already on, so a non-zero exit of arch-chroot wins over tee.
     # The 2>&1 | tee pair only moves the transcript to stderr (J-3); stdin is
     # untouched, so the host name prompt still reaches the terminal.
-    if arch-chroot "$AIT_MNT_ROOT" /bin/bash "$AIT_STAGE9_ENTRY" 2>&1 \
+    if env AIT_LOG_FILE="$chroot_log" \
+        arch-chroot "$AIT_MNT_ROOT" /bin/bash "$AIT_STAGE9_ENTRY" 2>&1 \
         | tee -a "$logf" >&2; then
         _CH9H_STATUS=0
     else
@@ -271,7 +340,11 @@ _ch9h_run_chroot() {
     fi
 
     log_error "chroot-install.sh failed with exit status ${_CH9H_STATUS}; last lines of the transcript:"
-    tail -n 20 "$logf" >&2 || true
+    # log_error, not a bare tail: the lines have to reach the log file too,
+    # otherwise the log says "last lines ..." and then shows nothing.
+    while IFS= read -r line; do
+        log_error "  ${line}"
+    done < <(tail -n 20 "$logf" 2>/dev/null || true)
     log_error "Full transcript kept in ${logf}."
     die 'Stage 9 aborted; the new system is only partly configured. Fix the error above and run stage 9 again.'
 }

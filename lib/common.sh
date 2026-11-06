@@ -8,10 +8,16 @@
 #   * messages go to the terminal and, when a log file is active, to that file
 
 # ---------------------------------------------------------------------------
-# colors - disabled when stdout is not a terminal
+# colors - disabled when stderr is not a terminal
 # ---------------------------------------------------------------------------
+# Every line of this file goes to stderr (see _ait_emit below), so the terminal
+# test must look at fd 2, not fd 1.  Testing fd 1 went wrong on real hardware:
+# stage 9 pipes the chroot transcript through 'tee', so stdout is a pipe inside
+# the chroot and every colour came out empty.
+# NO_COLOR (any value) and TERM=dumb force plain output, per the usual
+# conventions; AIT_NO_COLOR does the same for callers that cannot set NO_COLOR.
 # shellcheck disable=SC2034  # AIT_C_* are consumed by the stage modules
-if [[ -t 1 ]]; then
+if [[ -t 2 && ${TERM:-} != 'dumb' && -z ${NO_COLOR:-} && -z ${AIT_NO_COLOR:-} ]]; then
     AIT_C_RESET=$'\033[0m'
     AIT_C_BOLD=$'\033[1m'
     AIT_C_BLUE=$'\033[1;34m'
