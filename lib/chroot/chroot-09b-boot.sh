@@ -50,14 +50,18 @@ AIT_BOOT9_GRUB_DIR='/efi/grub'
 AIT_BOOT9_DEFAULT_GRUB='/etc/default/grub'
 AIT_BOOT9_CUSTOM_ENTRY='/etc/grub.d/40_custom'
 
-# Every key that the shipped dependence/grub template must end up with.
-# grep -qxF is used verbatim, so these strings must match the file byte for byte.
+# Every key that the shipped dependence/grub template must end up with,
+# unconditionally.  grep -qxF is used verbatim, so these strings must match the
+# file byte for byte.
+# GRUB_DISABLE_OS_PROBER is NOT in this list: dependence/grub ships it as the
+# {{GRUB_OS_PROBER}} placeholder, which renders to an active line on a dual-boot
+# machine and to a commented-out line on a single-boot one.  It is checked per
+# branch in _boot9_verify_default_grub.
 AIT_BOOT9_REQUIRED_KEYS=(
     'GRUB_DEFAULT=saved'
     'GRUB_TIMEOUT=60'
     'GRUB_TIMEOUT_STYLE=menu'
     'GRUB_SAVEDEFAULT=true'
-    'GRUB_DISABLE_OS_PROBER="false"'
 )
 
 # ---------------------------------------------------------------------------
@@ -73,6 +77,7 @@ _BOOT9_ESP_DEV=''         # block device behind the ESP, e.g. /dev/sda1
 _BOOT9_ESP_DISK=''        # whole disk, e.g. /dev/sda
 _BOOT9_ESP_PART=''        # partition number, e.g. 1
 _BOOT9_DUAL_BOOT=0        # 1 when the machine also boots Windows
+_BOOT9_DUAL_BOOT_KNOWN=0  # 1 once _boot9_dual_boot_detect has run
 _BOOT9_WIN_UUID=''        # filesystem UUID of the Windows ESP
 _BOOT9_CUSTOM=''          # resolved /etc/grub.d/40_custom path
 
@@ -397,8 +402,10 @@ _boot9_find_template() {
 }
 
 # _boot9_verify_default_grub <file>
-# Checks the five must-have keys with grep -qxF (whole line, fixed string), so a
-# commented-out or re-spelled key cannot slip through.
+# Checks the must-have keys with grep -qxF (whole line, fixed string), so a
+# commented-out or re-spelled key cannot slip through.  os-prober is checked
+# separately because its line is conditional: active on dual boot, commented
+# out on a single-boot machine.
 _boot9_verify_default_grub() {
     local file="$1"
     local key=''
@@ -408,7 +415,17 @@ _boot9_verify_default_grub() {
             die "${file} is missing the line '${key}'."
         fi
     done
-    log_ok "Verified ${#AIT_BOOT9_REQUIRED_KEYS[@]} required settings in ${file}."
+    if [[ $_BOOT9_DUAL_BOOT -eq 1 ]]; then
+        if ! grep -qxF -- 'GRUB_DISABLE_OS_PROBER="false"' "$file"; then
+            die "${file} must enable os-prober for dual boot, but 'GRUB_DISABLE_OS_PROBER=\"false\"' is not an active line."
+        fi
+        log_ok "Verified ${#AIT_BOOT9_REQUIRED_KEYS[@]} required settings plus an enabled os-prober (dual boot) in ${file}."
+    else
+        if ! grep -qxF -- '#GRUB_DISABLE_OS_PROBER="false"' "$file"; then
+            die "${file} must keep os-prober commented out on a single-boot machine."
+        fi
+        log_ok "Verified ${#AIT_BOOT9_REQUIRED_KEYS[@]} required settings with os-prober commented out (single boot) in ${file}."
+    fi
 }
 
 # _boot9_render_default_grub
@@ -441,6 +458,13 @@ _boot9_render_default_grub() {
     content=$(<"$src")
     # gsub: every occurrence is replaced (bash global substitution).
     content="${content//'{{WATCHDOG_MODULE}}'/$_BOOT9_WATCHDOG}"
+    # os-prober only pays off when there is a second OS to find: it enumerates
+    # every partition and costs time in grub-mkconfig on a single-boot machine.
+    local os_prober_line='#GRUB_DISABLE_OS_PROBER="false"'
+    if [[ $_BOOT9_DUAL_BOOT -eq 1 ]]; then
+        os_prober_line='GRUB_DISABLE_OS_PROBER="false"'
+    fi
+    content="${content//'{{GRUB_OS_PROBER}}'/$os_prober_line}"
 
     tmp="${dest}.new.$$"
     printf '%s\n' "$content" >"$tmp" || die "Failed to write ${tmp}."
@@ -544,6 +568,19 @@ _boot9_dual_boot_detect() {
     return 0
 }
 
+# _boot9_dual_boot_ensure - runs the detection at most once per stage run
+# chroot_09b_boot needs the answer before the template is rendered (os-prober is
+# conditional) and _boot9_dual_boot_windows needs it again later; detecting
+# twice would be harmless but would re-read .install-vars for nothing.
+_boot9_dual_boot_ensure() {
+    if [[ $_BOOT9_DUAL_BOOT_KNOWN -eq 1 ]]; then
+        return 0
+    fi
+    _boot9_dual_boot_detect
+    _BOOT9_DUAL_BOOT_KNOWN=1
+    return 0
+}
+
 # _boot9_windows_esp_uuid - resolves the Windows ESP filesystem UUID
 _boot9_windows_esp_uuid() {
     local dev=''
@@ -590,7 +627,7 @@ _boot9_dual_boot_windows() {
     local custom=''
     local uuid=''
 
-    _boot9_dual_boot_detect
+    _boot9_dual_boot_ensure
     if [[ $_BOOT9_DUAL_BOOT -eq 0 ]]; then
         log_info 'No dual boot: the Windows menu entry check is skipped.'
         return 0
@@ -640,6 +677,9 @@ chroot_09b_boot() {
     log_info 'Stage 9B: GRUB installation, fallback loader and GRUB defaults'
 
     _boot9_init_root
+    # Detect dual boot first: the os-prober line in /etc/default/grub is rendered
+    # conditionally, so the answer must be known before the template is rendered.
+    _boot9_dual_boot_ensure
     _boot9_preflight
     _boot9_install_grub
     _boot9_install_fallback
