@@ -61,4 +61,7 @@ GRUB_SAVEDEFAULT=true
 # documentation on GRUB_DISABLE_OS_PROBER, if still want to enable this
 # functionality install os-prober and uncomment to detect and include other
 # operating systems.
+# In this template the line below is conditional: stage 9B (lib/chroot/
+# chroot-09b-boot.sh) uncomments it only when the machine also boots Windows,
+# and leaves it commented out on a single-boot machine.
 {{GRUB_OS_PROBER}}

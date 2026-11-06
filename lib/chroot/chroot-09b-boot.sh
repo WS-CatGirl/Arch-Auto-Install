@@ -485,9 +485,20 @@ _boot9_render_default_grub() {
 # item 12 - os-prober and grub.cfg
 # ---------------------------------------------------------------------------
 # _boot9_os_prober - informational only, never fatal
+# The scan only makes sense on a dual-boot machine: os-prober mounts every
+# partition it can find (slow on spinning disks), warns about hibernated NTFS
+# volumes, and grub-mkconfig ignores its output when os-prober stays commented
+# out in /etc/default/grub.  On a single-boot machine it is skipped entirely.
 _boot9_os_prober() {
     local found=''
 
+    # Standalone callers may reach this before stage order has established the
+    # answer; ensure() is idempotent and never re-detects within one run.
+    _boot9_dual_boot_ensure
+    if [[ $_BOOT9_DUAL_BOOT -eq 0 ]]; then
+        log_info 'Single boot: skipping the os-prober scan.'
+        return 0
+    fi
     if ! command -v os-prober >/dev/null 2>&1; then
         log_warn 'os-prober is not installed; grub-mkconfig will only see the current system.'
         return 0
