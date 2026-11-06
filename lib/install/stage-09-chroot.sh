@@ -25,8 +25,12 @@
 #      3-1. the exit status decides the stage; on failure the last lines of the
 #           transcript are printed, otherwise the only symptom is "stage 9
 #           failed" with no clue
-#      3-2. the transcript is kept in a temp file and echoed on stderr, so this
-#           module never writes to stdout (appendix J-3)
+#      3-2. arch-chroot inherits stdin/stdout/stderr straight from this
+#           terminal - no pipe, no tee.  Wrapping it in "2>&1 | tee" turned both
+#           descriptors into pipes, so [[ -t 2 ]] inside the chroot was false and
+#           every colour disappeared on a real machine.  The transcript is kept
+#           by the chroot itself (AIT_LOG_FILE under the new system's /var/log)
+#           and its tail is printed, through log_error, when the run fails
 #      3-3. stdin is inherited on purpose: the chroot asks for the host name
 #           once, and it must reach the terminal the user is looking at
 #   4. copy the real stage 2 payload to /var/lib/arch-auto-install/lib, because
@@ -108,7 +112,7 @@ AIT_STAGE9_STAGE2_PAYLOAD=(
 # result variables - see appendix J-1, never return values through stdout
 # ---------------------------------------------------------------------------
 _CH9H_STATUS=0   # exit status of the arch-chroot run
-_CH9H_LOG=''     # transcript file of that run, kept only on failure
+_CH9H_LOG=''     # chroot-side log inside the new system, set by _ch9h_run_chroot
 _CH9H_STAGE2=''  # verified, set by _ch9h_verify_stage2_payload
 
 # ---------------------------------------------------------------------------
@@ -291,10 +295,11 @@ _ch9h_verify_stage2_payload() {
 # _ch9h_run_chroot - plan item 3
 # Enter the new system and let chroot-install.sh drive 09A / 09B / 09C there.
 _ch9h_run_chroot() {
-    local logf=''
     local entry="${AIT_MNT_ROOT}${AIT_STAGE9_ENTRY}"
     local chroot_log='/var/log/arch-auto-install/stage9-chroot.log'
+    local host_log="${AIT_MNT_ROOT}${chroot_log}"
     local line=''
+    local status=0
 
     if ! command -v arch-chroot >/dev/null 2>&1; then
         die 'arch-chroot is not available; install arch-install-scripts on the ISO.'
@@ -313,39 +318,42 @@ _ch9h_run_chroot() {
     # process, so the host keeps logging to its own file.
     mkdir -p "${AIT_MNT_ROOT}/var/log/arch-auto-install" \
         || die "Cannot create ${AIT_MNT_ROOT}/var/log/arch-auto-install."
-
-    logf="$(mktemp "${TMPDIR:-/tmp}/ait-stage9-chroot.XXXXXX")" \
-        || die 'Cannot create a transcript file for the chroot run.'
-    _CH9H_LOG="$logf"
+    rm -f "$host_log"
 
     log_info "Running ${AIT_STAGE9_ENTRY} inside ${AIT_MNT_ROOT}."
     log_info "The chroot side logs to ${chroot_log} on the new system."
 
-    # pipefail is already on, so a non-zero exit of arch-chroot wins over tee.
-    # The 2>&1 | tee pair only moves the transcript to stderr (J-3); stdin is
-    # untouched, so the host name prompt still reaches the terminal.
-    if env AIT_LOG_FILE="$chroot_log" \
-        arch-chroot "$AIT_MNT_ROOT" /bin/bash "$AIT_STAGE9_ENTRY" 2>&1 \
-        | tee -a "$logf" >&2; then
-        _CH9H_STATUS=0
-    else
-        _CH9H_STATUS=$?
-    fi
+    # No pipe and no tee here, on purpose.  "arch-chroot ... 2>&1 | tee -a LOG"
+    # made BOTH of the child's descriptors pipes, so [[ -t 2 ]] was false inside
+    # the chroot and every colour vanished on a real machine (reported as
+    # "the font loses its colour inside the chroot").  Letting arch-chroot
+    # inherit stdin/stdout/stderr keeps all three on the terminal, which is also
+    # what the interactive prompts of stage 9A/9C need.
+    # The transcript is not lost: the chroot writes its own log through
+    # AIT_LOG_FILE, and the failure path below prints the tail of that file.
+    env AIT_LOG_FILE="$chroot_log" \
+        arch-chroot "$AIT_MNT_ROOT" /bin/bash "$AIT_STAGE9_ENTRY" || status=$?
 
-    if (( _CH9H_STATUS == 0 )); then
-        rm -f "$logf"
-        _CH9H_LOG=''
+    _CH9H_STATUS=$status
+    if (( status == 0 )); then
+        _CH9H_LOG="$host_log"
         log_ok 'chroot-install.sh finished inside the new system.'
         return 0
     fi
 
-    log_error "chroot-install.sh failed with exit status ${_CH9H_STATUS}; last lines of the transcript:"
+    log_error "chroot-install.sh failed with exit status ${status}; last lines of its log:"
     # log_error, not a bare tail: the lines have to reach the log file too,
     # otherwise the log says "last lines ..." and then shows nothing.
-    while IFS= read -r line; do
-        log_error "  ${line}"
-    done < <(tail -n 20 "$logf" 2>/dev/null || true)
-    log_error "Full transcript kept in ${logf}."
+    if [[ -s $host_log ]]; then
+        while IFS= read -r line; do
+            log_error "  ${line}"
+        done < <(tail -n 40 "$host_log" 2>/dev/null || true)
+        _CH9H_LOG="$host_log"
+    else
+        log_error "  ${host_log} does not exist; the chroot stopped before it could write anything."
+        _CH9H_LOG=''
+    fi
+    log_error "Full transcript: ${host_log} (from inside the new system: ${chroot_log})."
     die 'Stage 9 aborted; the new system is only partly configured. Fix the error above and run stage 9 again.'
 }
 

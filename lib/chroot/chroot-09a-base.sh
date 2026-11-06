@@ -44,6 +44,7 @@ AIT_CH9_HOOKS_LINE='HOOKS=(base systemd autodetect microcode modconf kms keyboar
 _CH9_HOSTNAME=''       # validated hostname from _ch9_ask_hostname
 _CH9_REASON=''         # why a hostname is rejected, set by _ch9_hostname_valid
 _CH9_HOOKS_STYLE=''    # systemd | replaced, set by _ch9_mkinitcpio
+_CH9_VCONSOLE=''       # written | kept, set by _ch9_vconsole
 _CH9_HOSTS_ACTION=''   # replaced | appended, set by _ch9_write_hostname
 
 # ---------------------------------------------------------------------------
@@ -135,6 +136,41 @@ _ch9_locale() {
 
     printf 'LANG=%s\n' "$AIT_CH9_LANG" >"$locale_conf" || die "Cannot write ${locale_conf}."
     log_ok "LANG=${AIT_CH9_LANG} written to ${locale_conf}."
+}
+
+# ---------------------------------------------------------------------------
+# step 4-1: console keymap and font (vconsole.conf)
+# ---------------------------------------------------------------------------
+# _ch9_vconsole - /etc/vconsole.conf
+# The HOOKS line below carries sd-vconsole, and the hook reads KEYMAP from this
+# file at boot.  A real machine sampled after stage 9 had no vconsole.conf at
+# all (forensics anomaly A-1), so systemd-vconsole-setup had nothing to load and
+# every mkinitcpio run warned about it.  Writing it here, before
+# _ch9_mkinitcpio runs, is what makes that warning go away: sd-vconsole embeds
+# the file's contents into the initramfs at build time.
+# An existing file written by the user is left alone, only a missing one is
+# created; KEYMAP=us is the kernel default anyway, so nothing can regress.
+_ch9_vconsole() {
+    local etc="${AIT_TARGET_ROOT}/etc"
+    local conf="${etc}/vconsole.conf"
+
+    if [[ -s $conf ]]; then
+        log_info "${conf} already exists; keeping it as it is."
+        _CH9_VCONSOLE='kept'
+        return 0
+    fi
+
+    mkdir -p "$etc" || die "Cannot create ${etc}."
+    cat >"$conf" <<'VCONSOLE' || die "Cannot write ${conf}."
+KEYMAP=us
+FONT=lat9w-16
+VCONSOLE
+
+    if [[ ! -s $conf ]]; then
+        die "${conf} is still empty after writing it."
+    fi
+    _CH9_VCONSOLE='written'
+    log_ok "Console keymap and font written to ${conf} (KEYMAP=us, FONT=lat9w-16)."
 }
 
 # ---------------------------------------------------------------------------
@@ -314,9 +350,11 @@ chroot_09a_base() {
     _ch9_pacman_key
     _ch9_timezone
     _ch9_locale
+    # before mkinitcpio: sd-vconsole bakes this file into the initramfs
+    _ch9_vconsole
     _ch9_ask_hostname
     _ch9_write_hostname
     _ch9_mkinitcpio
 
-    log_ok 'Stage 9A finished: keyring, timezone, locale, hostname and mkinitcpio are configured.'
+    log_ok 'Stage 9A finished: keyring, timezone, locale, console, hostname and mkinitcpio are configured.'
 }

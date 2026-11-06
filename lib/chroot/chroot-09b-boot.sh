@@ -70,6 +70,7 @@ AIT_BOOT9_REQUIRED_KEYS=(
 _BOOT9_ROOT=''            # target root prefix (empty on a real run)
 _BOOT9_WATCHDOG=''        # iTCO_wdt / sp5100_tco / iTCO_wdt,sp5100_tco
 _BOOT9_TEMPLATE=''        # resolved path of dependence/grub
+_BOOT9_SEARCHED=''        # the paths _boot9_find_template actually tried
 _BOOT9_NVRAM_OUT=''       # raw `efibootmgr` output
 _BOOT9_NVRAM_PRESENT=0    # 1 when NVRAM already lists a GRUB entry
 _BOOT9_NVRAM_TOOL=1       # 0 when efibootmgr is not installed
@@ -387,10 +388,17 @@ _boot9_find_template() {
     local candidate=''
 
     _BOOT9_TEMPLATE=''
+    _BOOT9_SEARCHED=''
     if [[ -n ${AIT_REPO_ROOT:-} ]]; then
         candidates+=("${AIT_REPO_ROOT}/dependence/grub")
     fi
-    candidates+=("$PWD/dependence/grub")
+    # Only add $PWD when it is really set.  A chroot started as
+    # "bash /root/.../chroot-install.sh" can run without a working directory;
+    # appending it unconditionally produced the bogus path "//dependence/grub"
+    # in the error message on a real machine.
+    if [[ -n ${PWD:-} ]]; then
+        candidates+=("${PWD}/dependence/grub")
+    fi
 
     for candidate in "${candidates[@]}"; do
         if [[ -f $candidate && -r $candidate ]]; then
@@ -398,6 +406,14 @@ _boot9_find_template() {
             return 0
         fi
     done
+
+    # Remember what was actually tried, so the caller can print real paths
+    # instead of a template string.
+    if (( ${#candidates[@]} > 0 )); then
+        _BOOT9_SEARCHED="${candidates[*]}"
+    else
+        _BOOT9_SEARCHED='(no candidate path was available: AIT_REPO_ROOT and PWD are both unset)'
+    fi
     return 1
 }
 
@@ -699,7 +715,10 @@ chroot_09b_boot() {
     _boot9_watchdog_module
 
     if ! _boot9_find_template; then
-        die "Cannot find dependence/grub (looked in \${AIT_REPO_ROOT}/dependence/grub and ${PWD}/dependence/grub)."
+        log_error 'Cannot find dependence/grub; these paths were tried:'
+        log_error "  ${_BOOT9_SEARCHED}"
+        log_error 'Stage 8 stages the repository under /var/lib/arch-auto-install and stage 9 copies it to /root/arch-auto-install; one of them must contain dependence/grub.'
+        die 'Stage 9B aborted before touching the bootloader; nothing was changed.'
     fi
     _boot9_render_default_grub
 
