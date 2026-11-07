@@ -23,7 +23,7 @@ AIT_DRY_RUN=1 curl -fsSL https://ws-catgirl.top/bootstrap.sh | bash
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `AIT_REPO_URL` | `https://github.com/Whites0cks/Arch-Auto-Install.git` | 仓库地址 |
+| `AIT_REPO_URL` | `https://github.com/WS-CatGirl/Arch-Auto-Install.git` | 仓库地址 |
 | `AIT_BRANCH` | `main` | 分支 |
 | `AIT_TARGET` | `/root/arch-auto-install` | 仓库落点 |
 | `AIT_EXPECT_SHA` | 空 | 非空则 commit 必须严格相等，否则拒绝运行 |
