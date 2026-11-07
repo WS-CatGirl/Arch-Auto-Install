@@ -28,7 +28,7 @@
 
 set -euo pipefail
 
-AIT_REPO_URL="${AIT_REPO_URL:-https://github.com/Whites0cks/Arch-Auto-Install.git}"
+AIT_REPO_URL="${AIT_REPO_URL:-https://github.com/WS-CatGirl/Arch-Auto-Install.git}"
 AIT_BRANCH="${AIT_BRANCH:-main}"
 AIT_TARGET="${AIT_TARGET:-/root/arch-auto-install}"
 AIT_EXPECT_SHA="${AIT_EXPECT_SHA:-}"
