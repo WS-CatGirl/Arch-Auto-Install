@@ -16,7 +16,14 @@
 # leave it behind, which is exactly why stage 8 asserts on ".running".
 #
 # Stage 2 covers Plan-Main.md stages 11-16.  Only 11 and 12 exist so far;
-# stages 13-16 are added by appending to AIT_CONFIG_FUNCS below.
+# adding a stage means one entry in AIT_CONFIG_STAGES plus one in
+# AIT_CONFIG_FUNCS below (the two lists are cross-checked before anything runs).
+#
+# Every stage runs through run_stage (lib/config/run-stage.sh), which keeps a
+# state/<NN>-<short>.done marker per stage.  That is what makes stage 2
+# resumable across the reboot stage 13 performs: a stage whose marker exists is
+# skipped on the next boot, while state/stage2.done is still written only when
+# every stage returned 0.
 #
 # Coding contract (Plan-Main.md appendix J): every message goes to stderr via
 # lib/common.sh, values come back through global variables, every case has a
@@ -32,6 +39,10 @@ set -o errexit -o nounset -o pipefail
 # derived from it, never hard-coded.
 AIT_STAGE2_ROOT="${AIT_STAGE2_ROOT:-/var/lib/arch-auto-install}"
 AIT_STAGE2_STATE="${AIT_STAGE2_ROOT}/state"
+# AIT_STAGE2_STATE_DIR is the name lib/config/run-stage.sh uses for the same
+# directory.  It is an alias, not a second location: the per-stage markers must
+# live next to stage2.done so one directory tells the whole story.
+export AIT_STAGE2_STATE_DIR="${AIT_STAGE2_STATE}"
 AIT_STAGE2_DONE="${AIT_STAGE2_STATE}/stage2.done"
 AIT_STAGE2_LOG_DIR="${AIT_STAGE2_ROOT}/log"
 
@@ -57,10 +68,22 @@ fi
 . "${AIT_STAGE2_ROOT}/lib/common.sh"
 
 # ---------------------------------------------------------------------------
+# resumable stage runner
+# ---------------------------------------------------------------------------
+# run_stage / stage_mark_done only define functions; see run-stage.sh for why a
+# per-stage marker is needed at all.  It is sourced before the stage modules so
+# a module may call stage_mark_done() before it reboots the machine.
+if [[ ! -r "${AIT_STAGE2_ROOT}/lib/config/run-stage.sh" ]]; then
+    die "Missing ${AIT_STAGE2_ROOT}/lib/config/run-stage.sh; the stage 9 payload copy was incomplete."
+fi
+# shellcheck source=run-stage.sh
+. "${AIT_STAGE2_ROOT}/lib/config/run-stage.sh"
+
+# ---------------------------------------------------------------------------
 # stage modules
 # ---------------------------------------------------------------------------
-# Every lib/config/stage-*.sh is sourced; the order comes from AIT_CONFIG_FUNCS
-# below, not from the glob, so file names stay free-form.
+# Every lib/config/stage-*.sh is sourced; the call order comes from
+# AIT_CONFIG_STAGES below, not from the glob, so file names stay free-form.
 AIT_STAGE2_MODULE_DIR="${AIT_STAGE2_ROOT}/lib/config"
 _shopt_saved=''
 if shopt -q nullglob; then
@@ -83,17 +106,79 @@ unset _ait_stage2_module _shopt_saved
 # ---------------------------------------------------------------------------
 # dispatcher
 # ---------------------------------------------------------------------------
-# Append stage_13_*, stage_14_*, ... here as they land.  A name that has no
-# matching function is a hard error: silently skipping a stage would leave the
-# new system half configured while stage2.done still claims success.
+# Two lists, deliberately kept in sync:
+#
+#   AIT_CONFIG_STAGES - the call order, "<number>:<short-name>:<function>".
+#                       The number names the marker, the short name is its
+#                       readable part (13-gpu.done, 14-snapshot.done, ...).
+#   AIT_CONFIG_FUNCS  - the flat list of function names.  Stage 9 greps this
+#                       list (AIT_STAGE9_STAGE2_PAYLOAD check) to prove the
+#                       dispatcher it copied knows stages 11 and 12, so it has
+#                       to keep existing even though the loop below walks
+#                       AIT_CONFIG_STAGES instead.
+#
+# _main_config_check_lists dies when the two drift apart, so a stage added to
+# only one of them can never be skipped silently.
+AIT_CONFIG_STAGES=(
+    '11:hardware:stage_11_hardware'
+    '12:network:stage_12_network'
+)
+
 AIT_CONFIG_FUNCS=(
     stage_11_hardware
     stage_12_network
 )
 
+# result variables for _main_config_stage_entry (appendix J-1)
+_MAIN_STAGE_NUMBER=''
+_MAIN_STAGE_SHORT=''
+_MAIN_STAGE_FUNC=''
+
+# _main_config_stage_entry <number>:<short-name>:<function>
+# Split one AIT_CONFIG_STAGES entry into the three globals above.
+_main_config_stage_entry() {
+    local entry="$1"
+    local rest=''
+
+    _MAIN_STAGE_NUMBER=''
+    _MAIN_STAGE_SHORT=''
+    _MAIN_STAGE_FUNC=''
+
+    case "$entry" in
+        *:*:*)
+            _MAIN_STAGE_NUMBER="${entry%%:*}"
+            rest="${entry#*:}"
+            _MAIN_STAGE_SHORT="${rest%%:*}"
+            _MAIN_STAGE_FUNC="${rest#*:}"
+            ;;
+        *)
+            die "Malformed AIT_CONFIG_STAGES entry '${entry}'; expected <number>:<short-name>:<function>."
+            ;;
+    esac
+}
+
+# _main_config_check_lists
+# Refuse to start when AIT_CONFIG_STAGES and AIT_CONFIG_FUNCS disagree.
+_main_config_check_lists() {
+    local i=0
+    local entry=''
+
+    if (( ${#AIT_CONFIG_STAGES[@]} != ${#AIT_CONFIG_FUNCS[@]} )); then
+        die "AIT_CONFIG_STAGES has ${#AIT_CONFIG_STAGES[@]} entries but AIT_CONFIG_FUNCS has ${#AIT_CONFIG_FUNCS[@]}; add the stage to both lists."
+    fi
+
+    for entry in "${AIT_CONFIG_STAGES[@]}"; do
+        _main_config_stage_entry "$entry"
+        if [[ $_MAIN_STAGE_FUNC != "${AIT_CONFIG_FUNCS[i]}" ]]; then
+            die "AIT_CONFIG_STAGES entry '${entry}' does not match AIT_CONFIG_FUNCS[${i}] ('${AIT_CONFIG_FUNCS[i]}')."
+        fi
+        i=$(( i + 1 ))
+    done
+}
+
 # _main_config_finish - write state/stage2.done atomically.
-# Only called after every function above returned 0, so the hook in
-# /root/.bash_profile never sees a half-finished stage 2.
+# Only called after every stage returned 0, so the hook in /root/.bash_profile
+# never sees a half-finished stage 2.
 _main_config_finish() {
     local tmp="${AIT_STAGE2_DONE}.tmp.$$"
     local stamp=''
@@ -112,12 +197,13 @@ _main_config_finish() {
 }
 
 _main_config() {
-    local fn=''
-    local total=${#AIT_CONFIG_FUNCS[@]}
+    local entry=''
+    local total=${#AIT_CONFIG_STAGES[@]}
 
     if (( total == 0 )); then
-        die 'AIT_CONFIG_FUNCS is empty; stage 2 has nothing to do.'
+        die 'AIT_CONFIG_STAGES is empty; stage 2 has nothing to do.'
     fi
+    _main_config_check_lists
 
     if [[ -f $AIT_STAGE2_DONE ]]; then
         log_ok "Stage 2 already finished (${AIT_STAGE2_DONE} exists); nothing to do."
@@ -127,11 +213,12 @@ _main_config() {
     printf '\n' >&2
     log_info "Stage 2: initialise the installed system (${total} stage(s))"
 
-    for fn in "${AIT_CONFIG_FUNCS[@]}"; do
-        if ! declare -F "$fn" >/dev/null 2>&1; then
-            die "Stage 2 function '${fn}' is not implemented yet (missing module under ${AIT_STAGE2_MODULE_DIR})."
-        fi
-        "$fn"
+    for entry in "${AIT_CONFIG_STAGES[@]}"; do
+        _main_config_stage_entry "$entry"
+        # run_stage returns the stage's own status; die here so the message names
+        # the stage instead of ending in a bare non-zero exit.
+        run_stage "$_MAIN_STAGE_NUMBER" "$_MAIN_STAGE_SHORT" "$_MAIN_STAGE_FUNC" \
+            || die "Stage ${_MAIN_STAGE_NUMBER} (${_MAIN_STAGE_SHORT}) failed."
     done
 
     _main_config_finish

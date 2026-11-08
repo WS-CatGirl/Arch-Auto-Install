@@ -104,6 +104,7 @@ AIT_STAGE9_PAYLOAD_DIR_FILES=(
 AIT_STAGE9_STAGE2_PAYLOAD=(
     lib/common.sh
     lib/config/main.sh
+    lib/config/run-stage.sh
     lib/config/stage-11-hardware.sh
     lib/config/stage-12-network.sh
 )
