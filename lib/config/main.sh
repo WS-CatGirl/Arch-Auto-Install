@@ -113,8 +113,8 @@ unset _ait_stage2_module _shopt_saved
 #                       readable part (13-gpu.done, 14-snapshot.done, ...).
 #   AIT_CONFIG_FUNCS  - the flat list of function names.  Stage 9 greps this
 #                       list (AIT_STAGE9_STAGE2_PAYLOAD check) to prove the
-#                       dispatcher it copied knows stages 11 and 12, so it has
-#                       to keep existing even though the loop below walks
+#                       dispatcher it copied knows every stage module, so it
+#                       has to keep existing even though the loop below walks
 #                       AIT_CONFIG_STAGES instead.
 #
 # _main_config_check_lists dies when the two drift apart, so a stage added to
@@ -122,11 +122,15 @@ unset _ait_stage2_module _shopt_saved
 AIT_CONFIG_STAGES=(
     '11:hardware:stage_11_hardware'
     '12:network:stage_12_network'
+    '13:gpu:stage_13_gpu'
+    '14:snapshot:stage_14_snapshot'
 )
 
 AIT_CONFIG_FUNCS=(
     stage_11_hardware
     stage_12_network
+    stage_13_gpu
+    stage_14_snapshot
 )
 
 # result variables for _main_config_stage_entry (appendix J-1)

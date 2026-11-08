@@ -37,8 +37,10 @@
 #      the hook in /root/.bash_profile (written by stage 8) runs
 #      /var/lib/arch-auto-install/lib/config/main.sh on every tty1 login:
 #        lib/config/main.sh             the stage 2 dispatcher
+#        lib/config/run-stage.sh        the per-stage marker helper
 #        lib/config/stage-11-*.sh       the stage 2 modules
 #        lib/config/stage-12-*.sh
+#        lib/config/stage-14-*.sh
 #        lib/common.sh                  logging, die, read_answer
 #      4-1. the copy happens with cp -a and is idempotent, exactly like the
 #           chroot payload above
@@ -107,6 +109,8 @@ AIT_STAGE9_STAGE2_PAYLOAD=(
     lib/config/run-stage.sh
     lib/config/stage-11-hardware.sh
     lib/config/stage-12-network.sh
+    lib/config/stage-13-gpu.sh
+    lib/config/stage-14-snapshot.sh
 )
 
 # ---------------------------------------------------------------------------
