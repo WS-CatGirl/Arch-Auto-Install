@@ -15,8 +15,8 @@
 # write a "stage2.running" style file: stage 13 reboots the machine and would
 # leave it behind, which is exactly why stage 8 asserts on ".running".
 #
-# Stage 2 covers Plan-Main.md stages 11-16.  Only 11 and 12 exist so far;
-# adding a stage means one entry in AIT_CONFIG_STAGES plus one in
+# Stage 2 covers Plan-Main.md stages 11-16 plus the finish_stage2 cleanup.
+# Adding a stage means one entry in AIT_CONFIG_STAGES plus one in
 # AIT_CONFIG_FUNCS below (the two lists are cross-checked before anything runs).
 #
 # Every stage runs through run_stage (lib/config/run-stage.sh), which keeps a
@@ -46,12 +46,9 @@ export AIT_STAGE2_STATE_DIR="${AIT_STAGE2_STATE}"
 AIT_STAGE2_DONE="${AIT_STAGE2_STATE}/stage2.done"
 AIT_STAGE2_LOG_DIR="${AIT_STAGE2_ROOT}/log"
 
-mkdir -p "$AIT_STAGE2_STATE" "$AIT_STAGE2_LOG_DIR"
-
-# Duplicate every log line into a file inside the new system.  lib/common.sh
-# keeps this copy file-only, so it never interferes with stdout capture (J-3).
-: "${AIT_LOG_FILE:=${AIT_STAGE2_LOG_DIR}/stage2.log}"
-export AIT_LOG_FILE
+# The state and log directories are created by _main_config below, not here:
+# "arch-config verify" is a read-only health check and must not create a single
+# directory or log file before it exits (Plan-Main.md "arch-config verify").
 
 # ---------------------------------------------------------------------------
 # shared helpers
@@ -103,6 +100,23 @@ if [[ -z $_shopt_saved ]]; then
 fi
 unset _ait_stage2_module _shopt_saved
 
+# finish-stage2.sh is not a stage module: it is the dispatcher's own last step
+# (Plan-Main.md "finish_stage2"), so the stage-*.sh glob above does not pick it
+# up.  It is optional on purpose - a payload without it still writes
+# stage2.done, it just keeps the one-shot autologin hook.
+if [[ -r "${AIT_STAGE2_ROOT}/lib/config/finish-stage2.sh" ]]; then
+    # shellcheck source=finish-stage2.sh
+    . "${AIT_STAGE2_ROOT}/lib/config/finish-stage2.sh"
+fi
+
+# verify.sh defines run_verify, the read-only health check behind
+# "arch-config verify".  Optional like finish-stage2.sh: an older payload still
+# runs stage 2, it just cannot answer the verify subcommand.
+if [[ -r "${AIT_STAGE2_ROOT}/lib/config/verify.sh" ]]; then
+    # shellcheck source=verify.sh
+    . "${AIT_STAGE2_ROOT}/lib/config/verify.sh"
+fi
+
 # ---------------------------------------------------------------------------
 # dispatcher
 # ---------------------------------------------------------------------------
@@ -124,6 +138,7 @@ AIT_CONFIG_STAGES=(
     '12:network:stage_12_network'
     '13:gpu:stage_13_gpu'
     '14:snapshot:stage_14_snapshot'
+    '15:github520:stage_15_github520'
 )
 
 AIT_CONFIG_FUNCS=(
@@ -131,6 +146,7 @@ AIT_CONFIG_FUNCS=(
     stage_12_network
     stage_13_gpu
     stage_14_snapshot
+    stage_15_github520
 )
 
 # result variables for _main_config_stage_entry (appendix J-1)
@@ -180,12 +196,19 @@ _main_config_check_lists() {
     done
 }
 
-# _main_config_finish - write state/stage2.done atomically.
+# _main_config_finish - remove the one-shot hook, then write state/stage2.done.
 # Only called after every stage returned 0, so the hook in /root/.bash_profile
-# never sees a half-finished stage 2.
+# never sees a half-finished stage 2.  Order matters (Plan-Main.md
+# "finish_stage2"): clean up first, mark done second, banner last - a banner
+# without the marker would announce a finish that can still be re-run.
 _main_config_finish() {
     local tmp="${AIT_STAGE2_DONE}.tmp.$$"
     local stamp=''
+
+    # finish_stage2 items 1-3 (optional: an older payload has no such file).
+    if declare -F finish_stage2_cleanup >/dev/null 2>&1; then
+        finish_stage2_cleanup
+    fi
 
     stamp="$(date -Iseconds 2>/dev/null || date '+%Y-%m-%d %H:%M:%S')"
     printf '%s\n' "$stamp" >"$tmp" \
@@ -198,11 +221,38 @@ _main_config_finish() {
     log_ok "Stage 2 finished; ${AIT_STAGE2_DONE} written (${stamp})."
     log_info 'This file stops the tty1 hook from running stage 2 again.'
     log_info 'Delete it by hand to re-run stage 2.'
+
+    # finish_stage2 item 4: the "all done" banner comes last.
+    if declare -F finish_stage2_banner >/dev/null 2>&1; then
+        finish_stage2_banner
+    fi
 }
 
 _main_config() {
     local entry=''
     local total=${#AIT_CONFIG_STAGES[@]}
+    local _verify_rc=0
+
+    # "arch-config verify" is the read-only health check (Plan-Main.md section
+    # "arch-config verify", checks 1-11).  It runs before the state/log setup on
+    # purpose: it asks no question, writes no file and must stay silent when
+    # stdout is redirected, so none of the install-only side effects below may
+    # happen for it.  An older payload without verify.sh fails loudly instead
+    # of pretending the check ran.
+    if [[ ${1:-} == verify ]]; then
+        if ! declare -F run_verify >/dev/null 2>&1; then
+            log_error 'verify.sh is missing from the stage 2 payload; cannot run a health check.'
+            exit 1
+        fi
+        run_verify "$@" || _verify_rc=$?
+        exit "$_verify_rc"
+    fi
+
+    mkdir -p "$AIT_STAGE2_STATE" "$AIT_STAGE2_LOG_DIR"
+    # Duplicate every log line into a file inside the new system.  lib/common.sh
+    # keeps this copy file-only, so it never interferes with stdout capture (J-3).
+    : "${AIT_LOG_FILE:=${AIT_STAGE2_LOG_DIR}/stage2.log}"
+    export AIT_LOG_FILE
 
     if (( total == 0 )); then
         die 'AIT_CONFIG_STAGES is empty; stage 2 has nothing to do.'

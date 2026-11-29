@@ -111,6 +111,10 @@ AIT_STAGE9_STAGE2_PAYLOAD=(
     lib/config/stage-12-network.sh
     lib/config/stage-13-gpu.sh
     lib/config/stage-14-snapshot.sh
+    lib/config/stage-15-github520.sh
+    lib/config/finish-stage2.sh
+    lib/config/verify.sh
+    bin/arch-config
 )
 
 # ---------------------------------------------------------------------------
@@ -246,6 +250,21 @@ _ch9h_copy_stage2_payload() {
         || die "Cannot copy ${src}/lib/common.sh to ${AIT_STAGE9_STAGE2_DEST}/lib."
     cp -a "${src}/lib/config/." "${AIT_STAGE9_CONFIG_DIR}/" \
         || die "Cannot copy ${src}/lib/config to ${AIT_STAGE9_CONFIG_DIR}."
+
+    # bin/arch-config is the user-facing entry point: stage 9 installs it into
+    # /usr/local/bin so the user can type "arch-config" (resume stage 2) or
+    # "arch-config verify" (read-only health check) after the reboot.  The copy
+    # under ${AIT_STAGE9_STAGE2_DEST}/bin keeps the payload self-consistent for
+    # a later re-run.
+    if [[ -d "${src}/bin" ]]; then
+        mkdir -p "${AIT_STAGE9_STAGE2_DEST}/bin" \
+            || die "Cannot create ${AIT_STAGE9_STAGE2_DEST}/bin."
+        cp -a "${src}/bin/." "${AIT_STAGE9_STAGE2_DEST}/bin/" \
+            || die "Cannot copy ${src}/bin to ${AIT_STAGE9_STAGE2_DEST}/bin."
+        install -D -m 755 "${AIT_STAGE9_STAGE2_DEST}/bin/arch-config" \
+            "${AIT_MNT_ROOT}/usr/local/bin/arch-config" \
+            || die "Cannot install ${AIT_MNT_ROOT}/usr/local/bin/arch-config."
+    fi
 
     log_ok "Stage 2 payload copied to ${AIT_STAGE9_STAGE2_DEST}/lib."
 }

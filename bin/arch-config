@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+#
+# bin/arch-config - stage 2 entry point inside the installed system.
+#
+# Stage 9 installs it as /usr/local/bin/arch-config and also keeps a copy in
+# /var/lib/arch-auto-install/bin/ so a refreshed payload stays in sync.
+#
+# Two ways to call it:
+#
+#   arch-config            resume stage 2.  Every finished stage is skipped
+#                          through its state/<NN>-<short>.done marker, so the
+#                          command is safe to run again at any time.
+#   arch-config verify     read-only health check (Plan-Main.md section
+#                          "arch-config verify"): no question, no file, no log.
+#
+# Runtime text is pure ASCII (Plan-Main.md appendix C: the TTY has no CJK
+# fonts).  This file only resolves the repository and hands over to the
+# dispatcher; all logic lives in lib/config/main.sh.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+AIT_ROOT="${AIT_ROOT:-/var/lib/arch-auto-install}"
+AIT_MAIN="${AIT_ROOT}/lib/config/main.sh"
+
+if [[ ! -r $AIT_MAIN ]]; then
+    printf '[ERROR ] %s\n' \
+        "Missing ${AIT_MAIN}; re-run stage 9 or copy the repository to ${AIT_ROOT}." >&2
+    exit 1
+fi
+
+exec bash "$AIT_MAIN" "$@"
