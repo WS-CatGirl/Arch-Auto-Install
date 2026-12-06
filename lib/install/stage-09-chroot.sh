@@ -112,6 +112,7 @@ AIT_STAGE9_STAGE2_PAYLOAD=(
     lib/config/stage-13-gpu.sh
     lib/config/stage-14-snapshot.sh
     lib/config/stage-15-github520.sh
+    lib/config/stage-16-desktop.sh
     lib/config/finish-stage2.sh
     lib/config/verify.sh
     bin/arch-config

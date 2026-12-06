@@ -139,6 +139,7 @@ AIT_CONFIG_STAGES=(
     '13:gpu:stage_13_gpu'
     '14:snapshot:stage_14_snapshot'
     '15:github520:stage_15_github520'
+    '16:desktop:stage_16_desktop'
 )
 
 AIT_CONFIG_FUNCS=(
@@ -147,6 +148,7 @@ AIT_CONFIG_FUNCS=(
     stage_13_gpu
     stage_14_snapshot
     stage_15_github520
+    stage_16_desktop
 )
 
 # result variables for _main_config_stage_entry (appendix J-1)
